@@ -1,0 +1,15 @@
+{
+ "about": "Test fixture for the corrections file that ships beside brokers.json.",
+ "dead": {
+  "gone@dead.example": "bounced 2026-11-30"
+ },
+ "found": {
+  "or-data-0003": {
+   "email": "privacy@bounced.example",
+   "rights_url": "https://bounced.example/privacy"
+  }
+ },
+ "left_out": {
+  "or-data-0004": "closed; its own site says the company has wound up"
+ }
+}

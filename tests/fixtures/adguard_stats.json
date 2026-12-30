@@ -1,0 +1,19 @@
+{
+  "time_units": "hours",
+  "num_dns_queries": 1200,
+  "num_blocked_filtering": 300,
+  "top_queried_domains": [
+    {"d3p8z1w9kq0x.cloudfront.net": 400},
+    {"www.example-shop.co.uk": 210},
+    {"accounts.example-shop.co.uk": 40},
+    {"weather.example-service.com": 180},
+    {"ads.example-service.com": 25},
+    {"cdn.example-service.com": 60},
+    {"192.168.1.55": 90},
+    {"printer.local": 30},
+    {"api.single-probe.io": 1},
+    {"metrics-collector.example-analytics.net": 55}
+  ],
+  "top_blocked_domains": [{"doubleclick.net": 120}],
+  "top_clients": [{"192.168.1.240": 800}]
+}

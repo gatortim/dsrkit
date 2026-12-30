@@ -1,0 +1,37 @@
+[project]
+name = "dsrkit"
+version = "0.1.0"
+description = "Track the statutory clock on your own US data-deletion requests."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+
+# Deliberately empty. The runtime is stdlib-only so `python3 scripts/erasure.py`
+# keeps working on a box with no package manager, no venv and no network.
+# Anything importable that lands here breaks that promise; put dev tooling in
+# [dependency-groups] instead.
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["scripts"]          # scripts/ is not a package; tests import modules directly
+addopts = "-q"
+
+[tool.ruff]
+line-length = 110
+target-version = "py39"
+extend-exclude = [".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+# E501 is off deliberately: the clock, preflight and selftest output blocks are
+# wide on purpose (one row per fact, printed to a terminal). Wrapping them to 110
+# columns would make the source readable and the output worse.
+ignore = ["E501"]

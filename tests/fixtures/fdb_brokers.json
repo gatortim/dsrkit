@@ -1,0 +1,70 @@
+{
+ "credit": "Broker list: test fixture, shaped like gary23w/f-ck_data_brokers brokers.json",
+ "brokers": {
+  "ca-0001": {
+   "email": "privacy@compact.example",
+   "name": "Compact Information Systems, LLC",
+   "rights_url": "https://compact.example/privacy",
+   "source": "california registry",
+   "website": "https://compact.example"
+  },
+  "or-data-0001": {
+   "email": "",
+   "name": "COMPACT INFORMATION SYSTEMS LLC",
+   "rights_url": "https://compact.example/requests",
+   "source": "oregon registry",
+   "website": "https://compact.example"
+  },
+  "or-data-0002": {
+   "email": "",
+   "name": "CIVIC ELEMENT LLC",
+   "rights_url": "https://www.civicelement.example/privacy",
+   "source": "oregon registry",
+   "website": "https://www.civicelement.example"
+  },
+  "tx-00001": {
+   "email": "ops@civicelement.example",
+   "name": "Civic Element LLC",
+   "rights_url": "https://www.civicelement.example/privacy",
+   "same_as": "or-data-0002",
+   "source": "texas registry",
+   "website": "https://www.civicelement.example"
+  },
+  "or-data-0003": {
+   "email": "gone@dead.example",
+   "name": "Bounced Address LLC",
+   "rights_url": "",
+   "source": "oregon registry",
+   "website": "https://bounced.example"
+  },
+  "or-data-0004": {
+   "email": "sales@closed.example",
+   "name": "Closed Broker LLC",
+   "rights_url": "https://closed.example/privacy",
+   "source": "oregon registry",
+   "website": "https://closed.example"
+  },
+  "more-az-direct": {
+   "email": "datenschutz@az-direct.com",
+   "name": "AZ Direct GmbH",
+   "rights_url": "https://www.az-direct.com/privacy",
+   "source": "reported, with evidence",
+   "website": "https://www.az-direct.com"
+  },
+  "more-az-direct-ch": {
+   "email": "datenschutz@az-direct.ch",
+   "name": "AZ Direct AG",
+   "rights_url": "",
+   "source": "reported, with evidence",
+   "website": "https://www.az-direct.ch"
+  },
+  "app-adobe": {
+   "email": "",
+   "name": "Adobe",
+   "rights_url": "https://www.adobe.com/privacy/privacy-contact.html",
+   "source": "platform, read on its own pages",
+   "website": "https://www.adobe.com"
+  }
+ },
+ "sources": {}
+}

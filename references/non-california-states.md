@@ -98,10 +98,12 @@ this is not a crawler. Do not point it at a domain you have no relationship with
 
 ```bash
 python3 scripts/erasure.py init --subject "self" --jurisdiction CO --state ./ledger.json
-python3 scripts/erasure.py identifiers --names "..." --dob ... --zips 80xxx --emails ... --phones ... --state ./ledger.json
+$EDITOR ./ledger.json        # subject.identifiers: names, dob, zips, emails, phones - never as flags
+python3 scripts/erasure.py identifiers --show --state ./ledger.json   # masked check
 python3 scripts/erasure.py targets add --id acme --name "Acme" --class controller --portal https://acme.example/privacy/request --state ./ledger.json
 python3 scripts/erasure.py file --target acme --method portal --execute --attest self --receipt "TICKET-1234" --state ./ledger.json
 python3 scripts/erasure.py clock --state ./ledger.json
+python3 scripts/erasure.py status --state ./ledger.json   # one screen: coverage + next action
 ```
 
 The clock is right for controllers by default (45 + 45). What is missing is the appeal track: CO

@@ -1,0 +1,11 @@
+{
+  "oldest": "2026-11-29T20:00:00-07:00",
+  "data": [
+    {"time": "2026-11-29T20:01:00-07:00", "client": "192.168.1.240", "question": {"name": "www.example-shop.co.uk", "type": "A"}, "status": "NOERROR", "reason": "NotFilteredNotFound"},
+    {"time": "2026-11-29T20:01:05-07:00", "client": "192.168.1.240", "question": {"name": "www.example-shop.co.uk", "type": "A"}, "status": "NOERROR", "reason": "NotFilteredNotFound"},
+    {"time": "2026-11-29T20:01:06-07:00", "client": "192.168.1.240", "question": {"name": "example-shop.co.uk", "type": "AAAA"}, "status": "NOERROR", "reason": "NotFilteredNotFound"},
+    {"time": "2026-11-29T20:02:00-07:00", "client": "192.168.1.240", "question": {"name": "static.example-cdn.net", "type": "A"}, "status": "NOERROR", "reason": "NotFilteredNotFound"},
+    {"time": "2026-11-29T20:03:00-07:00", "client": "192.168.1.240", "question": {"name": "in-addr.arpa", "type": "PTR"}, "status": "NOERROR", "reason": "NotFilteredNotFound"},
+    {"time": "2026-11-29T20:04:00-07:00", "client": "192.168.1.240", "question": {"name": "news.example-daily.com", "type": "A"}, "status": "NOERROR", "reason": "NotFilteredNotFound"}
+  ]
+}
