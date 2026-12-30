@@ -2,13 +2,16 @@
 ledger*.json
 *.ledger.json
 enumerated*.json
+candidates*.json
 !examples/enumerated.example.json
 *.evidence/
 evidence-*/
 evidence-pack.md
 privacy/
+privacy-run/
 domains.txt
 identifiers*
+worknotes/
 
 # Python
 __pycache__/

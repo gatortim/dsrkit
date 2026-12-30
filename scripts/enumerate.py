@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import os
 import re
 import sys
 import time
@@ -261,8 +262,12 @@ def main() -> int:
         if args.delay:
             time.sleep(args.delay)
 
-    with open(args.out, "w", encoding="utf-8") as fh:
-        json.dump({"generated": date.today().isoformat(), "gpc": args.gpc, "records": records}, fh, indent=2)
+    # The output is a map of browsing-derived leads. 0600 at open() time: like the ledger, it is
+    # personal data, and a umask default on a shared host is a disclosure.
+    payload = {"generated": date.today().isoformat(), "gpc": args.gpc, "records": records}
+    handle = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(handle, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
 
     if args.commands:
         for rec in records:

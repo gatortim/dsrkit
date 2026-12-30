@@ -18,6 +18,7 @@ import datetime as dt
 import json
 import os
 import pathlib
+import re
 import sys
 import uuid
 
@@ -99,9 +100,13 @@ def save_state(path: pathlib.Path, state: dict) -> None:
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(state, indent=2, sort_keys=True))
+    # 0600 at open() time: the ledger holds a legal name, DOB, ZIP, email and phone, and a file
+    # created 0644 "for a moment" is still a disclosure on a shared host.
+    handle = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(handle, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(state, indent=2, sort_keys=True))
     try:
-        os.chmod(tmp, 0o600)
+        os.chmod(tmp, 0o600)   # an existing .tmp keeps its old mode through O_CREAT
     except OSError:
         pass
     tmp.replace(path)
@@ -160,16 +165,21 @@ def cmd_init(args) -> None:
         "created_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "subject": {
             "label": args.subject,
-            "jurisdiction": args.jurisdiction,
+            "jurisdiction": args.jurisdiction.upper(),
             "basis": None,
-            "identifiers": {"names": [], "emails": [], "phones": [], "zips": [], "dob": None},
+            "identifiers": {
+                "names": [], "emails": [], "phones": [], "zips": [], "dob": None,
+                "maid": None, "ctv_id": None, "vin": None,
+            },
         },
         "targets": {},
         "requests": [],
     }
     save_state(path, state)
-    print(f"created {path}")
-    print("next: set identifiers (edit the file), add targets, then `file --target ...`")
+    print(f"created {path} (0600)")
+    print(f"next: $EDITOR {path}   # fill subject.identifiers there, never on the command line")
+    print("      python3 scripts/erasure.py identifiers --show --state " + str(path))
+    print("      python3 scripts/erasure.py status --state " + str(path))
 
 
 def cmd_targets(args) -> None:
@@ -205,6 +215,11 @@ def cmd_targets(args) -> None:
         return
 
     if args.targets_cmd == "import":
+        if args.fdb:
+            _import_fdb(state, path, args)
+            return
+        if not args.csv:
+            raise SystemExit("targets import needs --csv (one registry) or --fdb (a broker list)")
         source = pathlib.Path(args.csv).expanduser()
         if not source.exists():
             raise SystemExit(f"no csv at {source}")
@@ -214,7 +229,7 @@ def cmd_targets(args) -> None:
         if header_index is None:
             raise SystemExit("no header row found (need a row naming both a broker and a website column)")
         headers = [_norm_header(h) for h in rows[header_index]]
-        added = duplicate = with_rights = with_email = 0
+        added = with_rights = with_email = 0
         for row in rows[header_index + 1:]:
             if not any(cell.strip() for cell in row):
                 continue
@@ -340,6 +355,190 @@ def _unique_slug(slug: str, targets: dict) -> str:
     return f"{slug}-{index}"
 
 
+# ------------------------------------------------------- external broker lists
+
+# Someone else's registry work, as a file. `--csv` reads one registry straight from the state; this
+# reads the normalised list that gary23w/f-ck_data_brokers (MIT) builds from the California, Oregon
+# and Texas registries and re-reads on each broker's own page. We read the file and never the
+# network, so design rule 3 still holds.
+FDB_DROP_SOURCE = "california registry"
+FDB_LEGAL_SUFFIXES = {
+    "inc", "incorporated", "llc", "l", "c", "ltd", "limited", "corp", "corporation", "co", "company",
+    "gmbh", "ag", "sa", "sas", "srl", "bv", "nv", "plc", "pte", "pty", "kk", "oy", "ab", "spa", "kg",
+    "group", "holdings", "the",
+}
+
+
+def _name_key(name: str) -> str:
+    """Company identity for de-duplication across registries.
+
+    "Compact Information Systems, LLC" in California and "COMPACT INFORMATION SYSTEMS LLC" filed
+    four times in Oregon are one company. Writing to it five times is exactly the duplicate the
+    ledger exists to prevent, so the legal form and punctuation come off before comparing.
+    """
+    text = re.sub(r"[^a-z0-9 ]", " ", name.lower())
+    return " ".join(word for word in text.split() if word not in FDB_LEGAL_SUFFIXES)
+
+
+def _mail_domain(address: str) -> str:
+    return address.rsplit("@", 1)[-1].lower() if "@" in address else ""
+
+
+def _load_fdb(path: pathlib.Path, corrections: pathlib.Path | None = None) -> list:
+    """Read a f-ck_data_brokers `brokers.json` into one record per company.
+
+    Honours the list's own three corrections: `same_as` (a later duplicate of an earlier entry),
+    `left_out` (closed, or shown by its own pages not to trade personal data) and `dead`/`found`
+    (a registry address that bounces, and the address the company publishes itself).
+
+    A shared family name is not a shared company: "AZ Direct GmbH" and "AZ Direct AG" are Austrian
+    and Swiss registrants with different privacy addresses, so a name match that would drop a
+    different contact domain keeps both.
+    """
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise SystemExit(f"{path.name} is not JSON: {exc}")
+    brokers = payload.get("brokers") if isinstance(payload, dict) else None
+    if not isinstance(brokers, dict):
+        raise SystemExit(f"{path.name}: expected a 'brokers' object, the shape brokers.json has")
+
+    fixes = {}
+    if corrections:
+        if not corrections.exists():
+            raise SystemExit(f"no corrections file at {corrections}")
+        try:
+            fixes = json.loads(corrections.read_text(encoding="utf-8"))
+        except ValueError as exc:
+            raise SystemExit(f"{corrections.name} is not JSON: {exc}")
+    dead = {str(address).lower() for address in fixes.get("dead", {})}
+    found = fixes.get("found", {})
+    left_out = set(fixes.get("left_out", {}))
+
+    records: list = []
+    at_name: dict = {}
+    name_of_key: dict = {}
+    for key, entry in brokers.items():
+        if entry.get("same_as") or key in left_out:
+            continue
+        name = (entry.get("name") or "").strip()
+        if not name:
+            continue
+        fix = found.get(key) or {}
+        email = (entry.get("email") or "").strip()
+        if not email or email.lower() in dead:
+            # `dead` is an address that bounces; `found` is the one read on the company's own page.
+            replacement = (fix.get("email") or "").strip()
+            email = "" if replacement.lower() in dead else replacement
+        record = {
+            "name": name,
+            "class": "controller" if (entry.get("source") or "").startswith("platform") else "broker",
+            "portal": (entry.get("rights_url") or "").strip() or (fix.get("rights_url") or "").strip(),
+            "email": email,
+            "website": (entry.get("website") or "").strip(),
+            "source": (entry.get("source") or "").strip(),
+        }
+        name_key = _name_key(name)
+        name_of_key[key] = name_key
+        index = at_name.get(name_key)
+        if index is None:
+            records.append(record)
+            at_name[name_key] = len(records) - 1
+            continue
+        existing = records[index]
+        if existing["email"] and record["email"] and _mail_domain(existing["email"]) != _mail_domain(record["email"]):
+            records.append(record)
+            at_name.pop(name_key, None)   # a third entry now has no single record to fold into
+            continue
+        for field in ("portal", "email", "website"):
+            if not existing[field] and record[field]:
+                existing[field] = record[field]
+        if record["class"] == "broker" and record["source"] == FDB_DROP_SOURCE:
+            existing["class"] = "broker"
+
+    # A later entry that says `same_as` an earlier one is a second registration of one company, often
+    # the only one carrying a working address. Fold its details into the record it names instead of
+    # writing to the company twice.
+    for key, entry in brokers.items():
+        target = entry.get("same_as")
+        if not target or target not in name_of_key:
+            continue
+        index = at_name.get(name_of_key[target])
+        if index is None:
+            continue
+        record = records[index]
+        email = (entry.get("email") or "").strip()
+        if email and email.lower() not in dead and not record["email"]:
+            record["email"] = email
+        if not record["portal"]:
+            record["portal"] = (entry.get("rights_url") or "").strip()
+        if not record["website"]:
+            record["website"] = (entry.get("website") or "").strip()
+    return records
+
+
+def _import_fdb(state: dict, path: pathlib.Path, args) -> None:
+    source = pathlib.Path(args.fdb).expanduser()
+    if not source.exists():
+        raise SystemExit(f"no broker list at {source}")
+    corrections = pathlib.Path(args.corrections).expanduser() if args.corrections else None
+    records = _load_fdb(source, corrections)
+    if args.limit:
+        records = records[: args.limit]
+
+    added = with_portal = with_email = skipped = 0
+    by_class: dict = {}
+    present: dict = {}
+    for target in state["targets"].values():
+        present.setdefault(_name_key(target["name"]), []).append(target)
+
+    def already_there(record) -> bool:
+        """Same test as `_load_fdb`: a name match is the same company unless the contact domains differ."""
+        for target in present.get(_name_key(record["name"]), []):
+            if not target.get("email") or not record["email"]:
+                return True
+            if _mail_domain(target["email"]) == _mail_domain(record["email"]):
+                return True
+        return False
+
+    for record in records:
+        if already_there(record):
+            # The list is refreshed upstream every hour; re-importing it must not double the ledger.
+            skipped += 1
+            continue
+        present.setdefault(_name_key(record["name"]), []).append(record)
+        tid = _unique_slug(_slug(record["name"]), state["targets"])
+        notes = f"imported from {source.name}"
+        if record["source"]:
+            notes += f" ({record['source']})"
+        state["targets"][tid] = {
+            "name": record["name"],
+            "class": record["class"],
+            "portal": record["portal"],
+            "website": record["website"],
+            "email": record["email"],
+            "phone": "",
+            "notes": notes,
+            "added_at": dt.date.today().isoformat(),
+        }
+        added += 1
+        with_portal += 1 if record["portal"] else 0
+        with_email += 1 if record["email"] else 0
+        by_class[record["class"]] = by_class.get(record["class"], 0) + 1
+
+    save_state(path, state)
+    print(f"imported {added} targets from {source.name} (one per company)")
+    if skipped:
+        print(f"  already in the ledger, skipped:   {skipped}")
+    if by_class:
+        print("  " + "  ".join(f"{key}={value}" for key, value in sorted(by_class.items())))
+    print(f"  with a stated request/rights URL: {with_portal}")
+    print(f"  with a contact email:             {with_email}")
+    neither = sum(1 for t in state["targets"].values() if not t.get("portal") and not t.get("email"))
+    print(f"  no portal and no email:           {neither}")
+    print("DROP covers the California registrants in one filing; the rest stand alone, per target.")
+
+
 def _both(state: dict) -> list:
     return [t for t in state["targets"].values() if t.get("portal") and t.get("email")]
 
@@ -369,12 +568,6 @@ def cmd_file(args) -> None:
     state = load_state(path)
     target = find_target(state, args.target)
     filed = parse_date(args.filed_on) if args.filed_on else dt.date.today()
-    if target["class"] == "broker":
-        cycle = drop_cycle_days(filed)
-    elif target["class"] == "machine":
-        cycle = MACHINE_CONTRACT_DAYS
-    else:
-        cycle = CCPA_RESPONSE_DAYS
 
     # One source of truth for dates: ask the same function the clock and report use, so a Colorado
     # filing cannot inherit California's acknowledgment date from a second, drifting copy of the rule.
@@ -422,6 +615,7 @@ def cmd_file(args) -> None:
         "filed_on": filed.isoformat(),
         "recorded_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "receipt": args.receipt,
+        "notes": args.notes or "",
         "identifiers": state["subject"]["identifiers"],
         "status": "filed",
         "polls": [],
@@ -499,6 +693,14 @@ def cmd_verify(args) -> None:
     if not matches:
         raise SystemExit(f"no request for {args.target!r}")
     record = matches[-1]
+    if record["status"] == "denied":
+        raise SystemExit(
+            f"{args.target}: the latest request was denied. Verifying a denial produces a pack that says\n"
+            "  'status: denied' beside 'tier 3: removed', which is the one contradiction that costs the\n"
+            "  pack its credibility. File the appeal as its own request first:\n"
+            f"  file --target {args.target} --method <channel> --execute --attest self --receipt <appeal id>\n"
+            "       --notes 'appeal of <original receipt>'   # then verify the appeal row"
+        )
     tier = 3 if args.independent else 2
     record["observations"].append({
         "at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -569,10 +771,10 @@ def cmd_preflight(args) -> None:
     state = load_state(path)
     subject = state["subject"]
     ids = subject["identifiers"]
-    filled = {k: v for k, v in ids.items() if v}
+    juris = subject["jurisdiction"].upper()
     print(f"subject: {subject['label']}  jurisdiction: {subject['jurisdiction']}  basis: {subject.get('basis') or 'unset'}")
     print()
-    print("identifier coverage (DROP fields):")
+    print("identifier coverage (name + DOB + ZIP is the minimum a controller can match on):")
     for label, key, required in (
         ("legal name + aliases", "names", True),
         ("date of birth", "dob", True),
@@ -586,6 +788,9 @@ def cmd_preflight(args) -> None:
         value = ids.get(key)
         mark = "set" if value else ("MISSING" if required else "-")
         print(f"  {label:<24} {mark}")
+    if juris != "CA":
+        print("  maid / ctv_id / vin are DROP profile fields; with no DROP they are not part of a")
+        print("  per-controller filing - leave them empty.")
     print()
     targets = state["targets"]
     by_class = {}
@@ -594,11 +799,15 @@ def cmd_preflight(args) -> None:
     print(f"targets: {len(targets)}  " + "  ".join(f"{k}={v}" for k, v in sorted(by_class.items())))
     brokers = [t for t in targets.values() if t["class"] == "broker"]
     no_channel = [t for t in targets.values() if not t.get("portal") and not t.get("email")]
-    print(f"  brokers covered by one DROP filing: {len(brokers)}")
+    if juris == "CA":
+        print(f"  brokers covered by one DROP filing: {len(brokers)}")
+    elif brokers:
+        # Outside California there is no DROP, so this line used to be a lie printed on every run.
+        print(f"  brokers: {len(brokers)} - no DROP outside California; each is its own filing,")
+        print("           and none of them belongs in a first pass")
     print(f"  targets with no portal or email:    {len(no_channel)}")
     print()
     blockers = []
-    juris = subject["jurisdiction"].upper()
     for key in ("names", "dob", "zips"):
         if not ids.get(key):
             blockers.append(f"identifier missing: {key}")
@@ -623,9 +832,92 @@ def cmd_preflight(args) -> None:
     if not targets:
         print("  next: python3 scripts/enumerate.py --input domains.txt --gpc --out enumerated.json")
         print("        then paste the 'targets add' lines it prints")
-    print(f"  clock: 45 days per controller (§6-1-1306(2)(a) for CO), no acknowledgment duty to track")
+    print("  clock: 45 days per controller (§6-1-1306(2)(a) for CO), no acknowledgment duty to track")
     print("  before filing: GPC on, advertising IDs deleted, per-service email aliases")
     print("  after a denial: appeal with the controller, then the state AG - not a lawsuit")
+
+
+def cmd_status(args) -> None:
+    """One screen: what is ready, what is unfiled, and which deadline is closest."""
+    path = resolve_state(args)
+    state = load_state(path)
+    subject = state["subject"]
+    ids = subject["identifiers"]
+    targets = state["targets"]
+    requests = state["requests"]
+    today = parse_date(args.as_of) if args.as_of else dt.date.today()
+
+    missing = [key for key in ("names", "dob", "zips") if not ids.get(key)]
+    filed = {record["target"] for record in requests}
+    unfiled = sorted(tid for tid in targets if tid not in filed)
+    running = open_requests(state)
+    overdue = [r for r in running if (request_deadlines(r)["response"] - today).days < 0]
+    verified = sum(1 for r in requests
+                   if any(o["tier"] == 3 and o["result"] == "removed" for o in r["observations"]))
+    by_class = {}
+    for target in targets.values():
+        by_class[target["class"]] = by_class.get(target["class"], 0) + 1
+
+    print(f"ledger       {path}")
+    print(f"subject      {subject['label']}  jurisdiction {subject.get('jurisdiction') or '?'}  "
+          f"basis {subject.get('basis') or 'unset'}")
+    print(f"identifiers  {'READY' if not missing else 'MISSING ' + ', '.join(missing)}")
+    print(f"targets      {len(targets)}"
+          + ("  " + "  ".join(f"{k}={v}" for k, v in sorted(by_class.items())) if by_class else ""))
+    print(f"requests     {len(requests)} filed  {len(running)} open  {len(overdue)} overdue  "
+          f"{verified} tier-3 verified")
+    print()
+
+    if missing:
+        print(f"NEXT  fill the identifiers in {path}, not on the command line:")
+        print(f"        $EDITOR {path}")
+        return
+    if not targets:
+        _print_add_example()
+        return
+    if overdue:
+        print(f"NEXT  {len(overdue)} request(s) past the statutory deadline - record the status, then escalate:")
+        for record in overdue:
+            print(f"        {record['target_name']}  filed {record['filed_on']}  "
+                  f"{(today - parse_date(record['filed_on'])).days}d ago")
+        return
+    if unfiled:
+        # A ledger seeded from a broker registry is the common case and the wrong first move:
+        # never lead with a broker when the accounts that actually hold the data are not filed yet.
+        controllers = [tid for tid in unfiled if targets[tid]["class"] == "controller"]
+        if not controllers:
+            print(f"NEXT  {len(unfiled)} target(s) unfiled, none of them a controller.")
+            _print_add_example()
+            return
+        print(f"NEXT  {len(controllers)} controller target(s) with no filing yet. First five:")
+        for tid in controllers[:5]:
+            target = targets[tid]
+            channel = target.get("portal") or target.get("email") or "NO CHANNEL"
+            print(f"        {tid:<30} {target['class']:<10} {channel}")
+        first = controllers[0]
+        method = "portal" if targets[first].get("portal") else "email"
+        print(f"      dry run:  python3 scripts/erasure.py file --target {first} --method {method} --state {path}")
+        return
+    print("NEXT  every target has a filing. python3 scripts/erasure.py clock --state " + str(path))
+
+
+def _print_add_example() -> None:
+    print("      Add the 5-10 accounts you actually hold (bank, insurer, cloud, gym):")
+    print("        python3 scripts/erasure.py targets add --id chase --name \"Chase\" \\")
+    print("            --class controller --portal https://chase.example/privacy-request "
+          "--email privacy@chase.com")
+
+
+def _overdue_basis(jurisdiction: str) -> str:
+    """The statute to quote in the complaint section. Never California by default for a CO filer."""
+    juris = (jurisdiction or "").upper()
+    if juris == "CA":
+        return ("Statutory basis: Civ. Code 1798.130(a)(2); 11 CCR 7021. "
+                "For brokers, Civ. Code 1798.99.86.")
+    if juris == "CO":
+        return ("Statutory basis: C.R.S. 6-1-1306(2)(a) (45 days, one 45-day extension); "
+                "C.R.S. 6-1-1306(2)(b) (a denial must state the appeal path).")
+    return f"Jurisdiction {juris or 'unrecorded'}: this tool has no cite table; paste the state statute."
 
 
 def cmd_report(args) -> None:
@@ -661,6 +953,8 @@ def cmd_report(args) -> None:
         lines.append(f"- filed: {record['filed_on']}  receipt: {record['receipt'] or 'MISSING'}")
         lines.append(f"- status: {record['status']}")
         lines.append(f"- ack due: {_iso_or_dash(due['ack'])}  response due: {due['response'].isoformat()}  days left: {left}")
+        if record.get("notes"):
+            lines.append(f"- notes: {record['notes']}")
         if record.get("exemption"):
             lines.append(f"- exemption cited: {record['exemption']}")
         for poll in record["polls"]:
@@ -677,13 +971,21 @@ def cmd_report(args) -> None:
         for record in overdue:
             lines.append(f"- {record['target_name']}: {abs((request_deadlines(record)['response'] - today).days)} days past the response deadline, no substantive reply recorded")
         lines.append("")
-        lines.append("Statutory basis: Civ. Code 1798.130(a)(2); 11 CCR 7021. For brokers, Civ. Code 1798.99.86.")
+        lines.append(_overdue_basis(subject["jurisdiction"]))
     body = "\n".join(lines) + "\n"
     if args.out:
         out = pathlib.Path(args.out).expanduser()
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(body)
-        print(f"wrote {out} ({len(body)} chars)")
+        # The pack names the subject, the DOB and the receipts. Create it 0600 at open() time rather
+        # than trusting the umask: on a shared host 0644 is a disclosure, not a permission.
+        handle = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(handle, "w", encoding="utf-8") as fh:
+            fh.write(body)
+        try:
+            os.chmod(out, 0o600)   # an existing file keeps its previous mode through O_CREAT
+        except OSError:
+            pass
+        print(f"wrote {out} ({len(body)} chars, 0600)")
     else:
         print(body)
 
@@ -730,7 +1032,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("init", help="create a ledger for one subject")
     p.add_argument("--subject", required=True)
-    p.add_argument("--jurisdiction", default="CA")
+    # No default: a tool that silently assumes California emits California cites and a California
+    # acknowledgment date for a Colorado filer. Naming the state is the guard.
+    p.add_argument("--jurisdiction", required=True, help="two-letter state code, e.g. CO or CA")
     p.add_argument("--force", action="store_true")
     p.set_defaults(func=cmd_init)
 
@@ -743,6 +1047,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--email")
     p.add_argument("--notes")
     p.add_argument("--csv", help="registry csv for import")
+    p.add_argument("--fdb", help="path to a f-ck_data_brokers brokers.json (CA+OR+TX, one per company)")
+    p.add_argument("--corrections", help="its more_brokers.json, for dead addresses and closed brokers")
     p.add_argument("--limit", type=int, help="cap rows imported")
     p.set_defaults(func=cmd_targets)
 
@@ -751,6 +1057,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--method", choices=["portal", "email", "api", "mail"], default="portal")
     p.add_argument("--filed-on", help="YYYY-MM-DD if recorded after the fact")
     p.add_argument("--receipt", help="confirmation / ticket id")
+    p.add_argument("--notes", help="free text, e.g. 'appeal of TICKET-1234'")
     p.add_argument("--attest", choices=sorted(VALID_ATTEST))
     p.add_argument("--execute", action="store_true", help="record the filing in the ledger")
     p.add_argument("--allow-no-receipt", action="store_true")
@@ -791,6 +1098,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("preflight", help="check identifiers and targets before filing")
     p.set_defaults(func=cmd_preflight)
+
+    p = sub.add_parser("status", help="one screen: coverage, unfiled targets, next action")
+    p.add_argument("--as-of", help="YYYY-MM-DD")
+    p.set_defaults(func=cmd_status)
 
     p = sub.add_parser("report", help="markdown evidence pack")
     p.add_argument("--out")

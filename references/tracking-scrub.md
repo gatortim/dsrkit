@@ -90,8 +90,13 @@ The identity graph does not need your name. It needs `sha256(normalize(email))` 
 (HEM), which is what RampID and UID2 are computed from. One address used everywhere is one key that
 joins every profile about you, and it survives deletion because it is arithmetic, not a record.
 
-**Fix:** one address per service, on a domain you control (`tim+<service>@` or subaddresses), so any
-single address maps to one relationship. Then:
+**Fix:** one address per service with a **distinct local part** on a domain you control
+(`chase@yourdomain.tld`), so any single address maps to one relationship — **not a plus-tag**.
+Plus-addressing is the first thing a normalizer removes: the UID2 spec lowercases, and on
+`gmail.com` addresses strips dots and everything after `+` before hashing
+(`unifiedid.com/docs/getting-started/gs-normalization-encoding`, read 2026-12-04), so
+`you+chase@gmail.com` is the same key as `you@gmail.com`. Distinct local parts are the only form
+that survives every normalizer. Then:
 
 - a leaked address identifies *which* vendor leaked it;
 - deleting the profile kills the key for that relationship only;
@@ -99,6 +104,31 @@ single address maps to one relationship. Then:
 
 Rules: do not paste your real address (or its hash) into random "check your exposure" sites — that
 is a fresh data collection event. Keep the alias map in the ledger's notes, not in chat.
+
+### Choosing the mailbox and the alias layer
+
+Two separate jobs: a **mailbox** you read mail in, and an **address space** that gives every service
+its own local part. One vendor can do both, or a forwarder can sit in front of any mailbox — but a
+forwarder sees plaintext before it relays, so it is a party you have to trust with your mail, not a
+magic privacy layer.
+
+| Option | What it is | Trade-off |
+|---|---|---|
+| **Fastmail** | Paid, no ads or tracking, Masked Email on every plan, IMAP/JMAP so no lock-in, choose EU or US data residency | Australian company; transparency report shows 16 valid requests and 5 actioned in 2025, and the US–Australia Cloud Act process has applied since Jan 2024 |
+| **Migadu** | Swiss, flat per-account pricing, unlimited mailboxes and addresses, your own domains; Micro is $19/year | You own the domain and the DNS; no browser alias generator |
+| **mailbox.org** | German, PGP, custom domains on paid tiers; Light tier is €1/month with a €12 minimum deposit | Fewer on-the-fly aliases; dated UI |
+| **Posteo** | German, €1/month, ad-free; strong stance, no custom domains | Aliases cannot outlive the provider |
+| **addy.io** | Open-source forwarder: free, $1 Lite, $3 Pro (yearly); strips tracking pixels, GPG, aliases on your own domain are portable | UK-based; reads your mail to forward it |
+| **DuckDuckGo Email Protection** | Free, unlimited `@duck.com` aliases, strips trackers, forwards to an existing inbox | US company; free tier, no contract |
+
+Prices and policies read from the vendors' own pages on **2026-12-04** — re-check before buying.
+
+What disqualifies a provider is not jurisdiction but the **business model**: an ad-funded inbox
+scans mail to target ads, and that is the thing being left behind. No provider in any jurisdiction
+is a shield against lawful process — Proton handed over payment metadata in a Swiss request that
+reached the FBI in March 2026, and Fastmail states plainly that it complies where compelled. Choose
+on ad model, alias support, and portability (can you take the addresses with you?), not on the
+fantasy of legal immunity.
 
 ## 6. Ad-tech identity opt-outs (verified 2026-11-23)
 
