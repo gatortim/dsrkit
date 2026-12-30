@@ -105,7 +105,95 @@ def test_show_masks_every_identifier(tmp_path, capsys):
 def test_existing_ledger_is_not_overwritten_without_force(tmp_path):
     path, _ = make_ledger(tmp_path)
     with pytest.raises(SystemExit):
-        run(["--state", str(path), "init", "--subject", "self"])
+        run(["--state", str(path), "init", "--subject", "self", "--jurisdiction", "CO"])
+
+
+def test_init_refuses_to_default_the_jurisdiction_to_california(tmp_path):
+    """No default state: a Colorado filer must not inherit California's cites by silence."""
+    with pytest.raises(SystemExit):
+        erasure.build_parser().parse_args(
+            ["--state", str(tmp_path / "l.json"), "init", "--subject", "self"]
+        )
+
+
+# ----------------------------------------------------------------- workflow
+
+
+def fill_and_add(path, portal="https://acme.example/privacy/request"):
+    run(["--state", str(path), "identifiers", "--names", "Test Example",
+         "--dob", "1980-01-01", "--zips", "80202"])
+    run(["--state", str(path), "targets", "add", "--id", "acme", "--name", "Acme",
+         "--class", "controller", "--portal", portal])
+
+
+def test_status_names_the_next_action_without_printing_identifiers(tmp_path, capsys):
+    path, _ = make_ledger(tmp_path)
+    run(["--state", str(path), "status"])
+    out = capsys.readouterr().out
+    assert "MISSING names, dob, zips" in out
+    assert "$EDITOR" in out
+    assert "Test Example" not in out
+
+
+def test_status_advances_to_the_first_unfiled_target(tmp_path, capsys):
+    path, _ = make_ledger(tmp_path)
+    fill_and_add(path)
+    run(["--state", str(path), "status"])
+    out = capsys.readouterr().out
+    assert "identifiers  READY" in out
+    assert "1 controller target(s) with no filing yet" in out
+    assert "file --target acme" in out
+
+
+def test_status_does_not_lead_with_brokers_when_no_controller_is_unfiled(tmp_path, capsys):
+    """An imported registry puts 543 brokers in front of the accounts that actually hold the data."""
+    path, _ = make_ledger(tmp_path, "CO")
+    run(["--state", str(path), "identifiers", "--names", "Test Example",
+         "--dob", "1980-01-01", "--zips", "80202"])
+    run(["--state", str(path), "targets", "add", "--id", "spokeo", "--name", "Spokeo",
+         "--class", "broker", "--portal", "https://spokeo.example/optout"])
+    run(["--state", str(path), "status"])
+    out = capsys.readouterr().out
+    assert "none of them a controller" in out
+    assert "First five" not in out
+    assert "targets add --id chase" in out
+
+
+def test_preflight_does_not_claim_drop_coverage_outside_california(tmp_path, capsys):
+    path, _ = make_ledger(tmp_path, "CO")
+    run(["--state", str(path), "identifiers", "--names", "Test Example",
+         "--dob", "1980-01-01", "--zips", "80202"])
+    run(["--state", str(path), "targets", "import", "--fdb", str(REPO / "tests" / "fixtures" / "fdb_brokers.json")])
+    run(["--state", str(path), "preflight"])
+    out = capsys.readouterr().out
+    assert "brokers covered by one DROP filing" not in out
+    assert "no DROP outside California" in out
+    assert "DROP profile fields" in out
+
+
+def test_evidence_pack_is_owner_only_and_cites_the_subjects_state(tmp_path):
+    path, _ = make_ledger(tmp_path, "CO")
+    fill_and_add(path)
+    run(["--state", str(path), "file", "--target", "acme", "--method", "portal",
+         "--execute", "--attest", "self", "--receipt", "T-1", "--filed-on", "2026-01-01"])
+    out = tmp_path / "pack.md"
+    run(["--state", str(path), "report", "--out", str(out)])
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+    body = out.read_text()
+    assert "6-1-1306" in body       # the CO filing is overdue, so the CO basis prints
+    assert "1798.130" not in body   # and California's cite does not
+
+
+def test_verification_refuses_a_denied_request(tmp_path):
+    """`status: denied` beside `tier 3: removed` is the contradiction that costs a pack credibility."""
+    path, _ = make_ledger(tmp_path)
+    fill_and_add(path)
+    run(["--state", str(path), "file", "--target", "acme", "--method", "portal",
+         "--execute", "--attest", "self", "--receipt", "T-1"])
+    run(["--state", str(path), "poll", "--target", "acme", "--status", "denied"])
+    with pytest.raises(SystemExit):
+        run(["--state", str(path), "verify", "--target", "acme",
+             "--probe", "public search", "--result", "removed", "--independent"])
 
 
 # ---------------------------------------------------------------- design rules
